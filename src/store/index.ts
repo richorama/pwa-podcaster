@@ -147,6 +147,7 @@ export const useStore = create<AppState>((set, get) => {
         // Auto-cleanup after refresh
         await get().cleanup();
       } catch (err: any) {
+        get().addToast(err.message || "Failed to refresh feeds", "error");
       }
     },
 

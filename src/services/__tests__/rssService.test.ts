@@ -1,28 +1,13 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import {
+  fetchAndParseFeed,
+  hashString,
+  parseDuration,
+} from "../rssService";
 
-// We test the pure utility functions by importing the module.
-// hashString and parseDuration are not exported, so we replicate them
-// to verify the logic, or we test via the public API.
-
-// Replicated from rssService.ts for unit testing
-function hashString(str: string): string {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = (hash << 5) - hash + char;
-    hash |= 0;
-  }
-  return Math.abs(hash).toString(36);
-}
-
-function parseDuration(raw: string | number | undefined): number {
-  if (!raw) return 0;
-  if (typeof raw === "number") return raw;
-  const parts = raw.split(":").map(Number);
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  return parseInt(raw, 10) || 0;
-}
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe("hashString", () => {
   it("returns consistent hash for the same input", () => {
@@ -70,5 +55,104 @@ describe("parseDuration", () => {
 
   it("handles 0:00:30 (30 seconds)", () => {
     expect(parseDuration("0:00:30")).toBe(30);
+  });
+});
+
+describe("fetchAndParseFeed", () => {
+  it("parses a directly accessible RSS feed", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(
+      new Response(`<?xml version="1.0"?>
+        <rss><channel>
+          <title>Test Podcast</title>
+          <item>
+            <title>Episode One</title>
+            <guid>episode-1</guid>
+            <enclosure url="https://example.com/one.m4a" type="audio/mp4"/>
+            <itunes:duration>00:01:30</itunes:duration>
+          </item>
+        </channel></rss>`, { status: 200 })
+    ));
+
+    const result = await fetchAndParseFeed("https://example.com/feed.xml");
+
+    expect(result.podcast.title).toBe("Test Podcast");
+    expect(result.episodes).toHaveLength(1);
+    expect(result.episodes[0]).toMatchObject({
+      title: "Episode One",
+      audioUrl: "https://example.com/one.m4a",
+      duration: 90,
+    });
+  });
+
+  it("uses the JSON fallback when browser CORS fetches fail", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url.startsWith("https://api.rss2json.com/")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          status: "ok",
+          feed: {
+            title: "RA Tech Podcast",
+            description: "Technical briefings",
+            image: "",
+          },
+          items: [{
+            title: "Azure API Center for AI Agent Tools",
+            guid: "episode-guid",
+            pubDate: "2026-09-03 09:57:25",
+            description: "Episode description",
+            enclosure: {
+              link: "https://example.com/episode.m4a",
+              duration: 1219,
+            },
+          }],
+        }), { status: 200 }));
+      }
+      return Promise.reject(new TypeError("Failed to fetch"));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await fetchAndParseFeed(
+      "https://ratechpodcastc7658.z33.web.core.windows.net/rss.xml"
+    );
+
+    expect(result.podcast.title).toBe("RA Tech Podcast");
+    expect(result.episodes[0]).toMatchObject({
+      title: "Azure API Center for AI Agent Tools",
+      audioUrl: "https://example.com/episode.m4a",
+      duration: 1219,
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining("api.rss2json.com"),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+  });
+
+  it("rejects non-HTTP feed URLs before fetching", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchAndParseFeed("file:///tmp/feed.xml"))
+      .rejects.toThrow("must use HTTP or HTTPS");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("skips JSON feed items without an audio enclosure", async () => {
+    const fetchMock = vi.fn((url: string) => {
+      if (url.startsWith("https://api.rss2json.com/")) {
+        return Promise.resolve(new Response(JSON.stringify({
+          status: "ok",
+          feed: { title: "Test Podcast" },
+          items: [{
+            title: "Article only",
+            link: "https://example.com/article",
+          }],
+        }), { status: 200 }));
+      }
+      return Promise.reject(new TypeError("Failed to fetch"));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await fetchAndParseFeed("https://example.com/feed.xml");
+
+    expect(result.episodes).toEqual([]);
   });
 });

@@ -1,14 +1,105 @@
 import { db } from "./db";
 
+export const AUDIO_CACHE_NAME = "podcast-audio-v1";
+
+interface DownloadMessageResult {
+  type: "DOWNLOAD_AUDIO_RESULT";
+  episodeId: string;
+  ok: boolean;
+  error?: string;
+}
+
+const inFlightDownloads = new Map<string, Promise<void>>();
+let downloadQueue = Promise.resolve();
+
 export async function downloadEpisode(
+  episodeId: string,
+  onProgress?: (loaded: number, total: number) => void
+): Promise<void> {
+  const existingDownload = inFlightDownloads.get(episodeId);
+  if (existingDownload) return existingDownload;
+
+  const download = downloadQueue.then(() =>
+    performDownload(episodeId, onProgress)
+  );
+  downloadQueue = download.catch(() => undefined);
+  inFlightDownloads.set(episodeId, download);
+
+  try {
+    await download;
+  } finally {
+    inFlightDownloads.delete(episodeId);
+  }
+}
+
+async function performDownload(
   episodeId: string,
   onProgress?: (loaded: number, total: number) => void
 ): Promise<void> {
   const episode = await db.episodes.get(episodeId);
   if (!episode) throw new Error("Episode not found");
-  if (episode.downloaded && episode.localBlob) return;
+  if (episode.downloaded) return;
 
-  const response = await fetch(episode.audioUrl);
+  await db.episodes.update(episodeId, { downloadPending: true });
+
+  try {
+    const worker = await getDownloadWorker();
+    if (worker) {
+      onProgress?.(0, 0);
+      await requestServiceWorkerDownload(worker, episodeId, episode.audioUrl);
+      await db.episodes.update(episodeId, {
+        downloaded: true,
+        downloadPending: false,
+        localBlob: undefined,
+      });
+      return;
+    }
+
+    await downloadToIndexedDb(episodeId, episode.audioUrl, onProgress);
+  } catch (error) {
+    await db.episodes.update(episodeId, { downloadPending: false });
+    throw error;
+  }
+}
+
+function requestServiceWorkerDownload(
+  worker: ServiceWorker,
+  episodeId: string,
+  audioUrl: string
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = (event: MessageEvent<DownloadMessageResult>) => {
+      channel.port1.close();
+      if (event.data.ok) {
+        resolve();
+      } else {
+        reject(new Error(event.data.error || "Download failed"));
+      }
+    };
+    worker.postMessage(
+      { type: "DOWNLOAD_AUDIO", episodeId, audioUrl },
+      [channel.port2]
+    );
+  });
+}
+
+async function getDownloadWorker(): Promise<ServiceWorker | null> {
+  if (!("serviceWorker" in navigator)) return null;
+  if (navigator.serviceWorker.controller) {
+    return navigator.serviceWorker.controller;
+  }
+
+  const registration = await navigator.serviceWorker.getRegistration();
+  return registration?.active || registration?.waiting || null;
+}
+
+async function downloadToIndexedDb(
+  episodeId: string,
+  audioUrl: string,
+  onProgress?: (loaded: number, total: number) => void
+): Promise<void> {
+  const response = await fetch(audioUrl);
   if (!response.ok) throw new Error(`Download failed: ${response.status}`);
 
   const contentLength = Number(response.headers.get("content-length")) || 0;
@@ -17,7 +108,11 @@ export async function downloadEpisode(
   if (!reader) {
     // Fallback: just get the whole blob at once
     const blob = await response.blob();
-    await db.episodes.update(episodeId, { downloaded: true, localBlob: blob });
+    await db.episodes.update(episodeId, {
+      downloaded: true,
+      downloadPending: false,
+      localBlob: blob,
+    });
     return;
   }
 
@@ -32,10 +127,15 @@ export async function downloadEpisode(
     onProgress?.(loaded, contentLength);
   }
 
-  const blob = new Blob(chunks as BlobPart[], { type: "audio/mpeg" });
+  const contentType = response.headers.get("content-type") || "audio/mpeg";
+  const blob = new Blob(chunks as BlobPart[], { type: contentType });
 
   try {
-    await db.episodes.update(episodeId, { downloaded: true, localBlob: blob });
+    await db.episodes.update(episodeId, {
+      downloaded: true,
+      downloadPending: false,
+      localBlob: blob,
+    });
   } catch (err: any) {
     if (err.name === "QuotaExceededError") {
       throw new Error("Storage quota exceeded. Please delete some downloads.");
@@ -45,10 +145,28 @@ export async function downloadEpisode(
 }
 
 export async function deleteDownload(episodeId: string): Promise<void> {
+  const episode = await db.episodes.get(episodeId);
+  if (episode) {
+    await removeCachedAudio(episode.audioUrl);
+  }
+
   await db.episodes.update(episodeId, {
     downloaded: false,
+    downloadPending: false,
     localBlob: undefined,
   });
+}
+
+export async function resumePendingDownloads(): Promise<void> {
+  const episodes = await db.episodes.toArray();
+  const pending = episodes.filter((episode) => episode.downloadPending);
+  await Promise.allSettled(pending.map((episode) => downloadEpisode(episode.id)));
+}
+
+async function removeCachedAudio(audioUrl: string): Promise<void> {
+  if (!("caches" in window)) return;
+  const cache = await caches.open(AUDIO_CACHE_NAME);
+  await cache.delete(audioUrl);
 }
 
 /**
@@ -76,15 +194,18 @@ export async function cleanupEpisodes(
 
     // Delete old played episodes entirely (>30 days since published)
     if (ep.pubDate > 0 && ep.pubDate < thirtyDaysAgo) {
+      await removeCachedAudio(ep.audioUrl);
       await db.episodes.delete(ep.id);
       episodesDeleted++;
       continue;
     }
 
     // Remove blobs from played episodes to free storage
-    if (ep.downloaded && ep.localBlob) {
+    if (ep.downloaded) {
+      await removeCachedAudio(ep.audioUrl);
       await db.episodes.update(ep.id, {
         downloaded: false,
+        downloadPending: false,
         localBlob: undefined,
       });
       blobsRemoved++;

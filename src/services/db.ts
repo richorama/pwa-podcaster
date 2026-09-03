@@ -18,6 +18,7 @@ export interface Episode {
   pubDate: number;
   duration: number;
   downloaded: boolean;
+  downloadPending?: boolean;
   localBlob?: Blob;
   playbackPosition: number;
   completed: boolean;

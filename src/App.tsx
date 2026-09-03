@@ -8,6 +8,7 @@ import MiniPlayer from "./components/MiniPlayer";
 import Toast from "./components/Toast";
 import { useStore } from "./store";
 import { db } from "./services/db";
+import { resumePendingDownloads } from "./services/downloadService";
 
 class ErrorBoundary extends Component<
   { children: ReactNode },
@@ -85,7 +86,10 @@ function AppShell() {
 
   useEffect(() => {
     db.open()
-      .then(() => setDbReady(true))
+      .then(() => {
+        setDbReady(true);
+        void resumePendingDownloads();
+      })
       .catch((err) => setDbError(err.message || "Failed to open database"));
   }, []);
 

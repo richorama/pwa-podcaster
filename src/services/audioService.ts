@@ -4,6 +4,7 @@ let audio: HTMLAudioElement | null = null;
 let currentEpisodeId: string | null = null;
 let saveInterval: ReturnType<typeof setInterval> | null = null;
 let objectUrl: string | null = null;
+let playbackRate = 1.5;
 
 type PlayerCallback = () => void;
 const listeners = new Set<PlayerCallback>();
@@ -49,7 +50,11 @@ export async function play(episodeId: string) {
   }
 
   audio = new Audio(src);
-  audio.playbackRate = 1.5; // Default speed
+  audio.preload = "auto";
+  audio.setAttribute("playsinline", "");
+  audio.style.display = "none";
+  audio.playbackRate = playbackRate;
+  document.body.appendChild(audio);
   currentEpisodeId = episodeId;
 
   // Resume position
@@ -62,6 +67,8 @@ export async function play(episodeId: string) {
   audio.addEventListener("play", notify);
   audio.addEventListener("pause", notify);
   audio.addEventListener("loadedmetadata", notify);
+  audio.addEventListener("durationchange", updateMediaSessionPosition);
+  audio.addEventListener("timeupdate", updateMediaSessionPosition);
 
   await audio.play();
 
@@ -75,14 +82,14 @@ export async function play(episodeId: string) {
 
 export function pause() {
   audio?.pause();
-  savePosition();
+  void savePosition();
   notify();
 }
 
 export function togglePlayPause() {
   if (!audio) return;
   if (audio.paused) {
-    audio.play();
+    void audio.play().catch(() => notify());
   } else {
     audio.pause();
   }
@@ -105,14 +112,15 @@ export function skip(seconds: number) {
 }
 
 export function setSpeed(rate: number) {
-  if (!audio) return;
-  audio.playbackRate = rate;
+  playbackRate = rate;
+  if (audio) audio.playbackRate = rate;
   notify();
 }
 
 export function stop() {
   if (saveInterval) clearInterval(saveInterval);
-  savePosition();
+  saveInterval = null;
+  void savePosition();
 
   if (audio) {
     audio.pause();
@@ -121,7 +129,10 @@ export function stop() {
     audio.removeEventListener("play", notify);
     audio.removeEventListener("pause", notify);
     audio.removeEventListener("loadedmetadata", notify);
+    audio.removeEventListener("durationchange", updateMediaSessionPosition);
+    audio.removeEventListener("timeupdate", updateMediaSessionPosition);
     audio.src = "";
+    audio.remove();
     audio = null;
   }
 
@@ -172,7 +183,7 @@ function updateMediaSession(episode: Episode) {
   });
 
   navigator.mediaSession.setActionHandler("play", () => {
-    audio?.play();
+    void audio?.play();
     notify();
   });
 
@@ -189,3 +200,25 @@ function updateMediaSession(episode: Episode) {
     skip(30);
   });
 }
+
+function updateMediaSessionPosition() {
+  if (!audio || !("mediaSession" in navigator)) return;
+  const duration = audio.duration;
+  if (!Number.isFinite(duration) || duration <= 0) return;
+
+  navigator.mediaSession.playbackState = audio.paused ? "paused" : "playing";
+  navigator.mediaSession.setPositionState({
+    duration,
+    playbackRate: audio.playbackRate,
+    position: Math.min(audio.currentTime, duration),
+  });
+}
+
+function saveForPageLifecycle() {
+  void savePosition();
+}
+
+window.addEventListener("pagehide", saveForPageLifecycle);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") saveForPageLifecycle();
+});

@@ -42,6 +42,7 @@ describe("deleteDownload", () => {
 
     expect(db.episodes.update).toHaveBeenCalledWith("ep1", {
       downloaded: false,
+      downloadPending: false,
       localBlob: undefined,
     });
   });
