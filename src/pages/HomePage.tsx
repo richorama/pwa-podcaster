@@ -130,6 +130,12 @@ export default function HomePage() {
           ))}
         </div>
       )}
+      <p
+        className="py-3 text-center text-[10px] text-slate-700 select-all"
+        title="Deployed build version"
+      >
+        Version {__APP_VERSION__}
+      </p>
     </div>
   );
 }

@@ -4,9 +4,17 @@ import tailwindcss from "@tailwindcss/vite";
 import { VitePWA } from "vite-plugin-pwa";
 
 const base = process.env.BASE_URL || "/pwa-podcaster/";
+const appVersion = (
+  process.env.GITHUB_SHA ||
+  process.env.VITE_APP_VERSION ||
+  "dev"
+).slice(0, 7);
 
 export default defineConfig({
   base,
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   plugins: [
     react(),
     tailwindcss(),

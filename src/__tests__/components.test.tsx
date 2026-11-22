@@ -66,6 +66,15 @@ describe("HomePage", () => {
     const buttons = screen.getAllByRole("button");
     expect(buttons.length).toBeGreaterThan(0);
   });
+
+  it("shows the deployed build version", () => {
+    render(
+      <MemoryRouter>
+        <HomePage />
+      </MemoryRouter>
+    );
+    expect(screen.getByText("Version dev")).toBeInTheDocument();
+  });
 });
 
 describe("Toast", () => {
