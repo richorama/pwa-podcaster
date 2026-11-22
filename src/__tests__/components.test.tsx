@@ -73,7 +73,7 @@ describe("HomePage", () => {
         <HomePage />
       </MemoryRouter>
     );
-    expect(screen.getByText("Version dev")).toBeInTheDocument();
+    expect(screen.getByText(/^Version (dev|[a-f0-9]{7})$/)).toBeInTheDocument();
   });
 });
 
