@@ -5,9 +5,11 @@ let currentEpisodeId: string | null = null;
 let saveInterval: ReturnType<typeof setInterval> | null = null;
 let objectUrl: string | null = null;
 let playbackRate = 1.5;
+let pendingSeekPosition: number | null = null;
 
 type PlayerCallback = () => void;
 const listeners = new Set<PlayerCallback>();
+let playbackErrorHandler: ((message: string) => void) | null = null;
 
 export function subscribe(cb: PlayerCallback) {
   listeners.add(cb);
@@ -24,6 +26,12 @@ export function getAudio(): HTMLAudioElement | null {
 
 export function getCurrentEpisodeId(): string | null {
   return currentEpisodeId;
+}
+
+export function setPlaybackErrorHandler(
+  handler: ((message: string) => void) | null
+) {
+  playbackErrorHandler = handler;
 }
 
 export async function play(episodeId: string) {
@@ -57,20 +65,26 @@ export async function play(episodeId: string) {
   document.body.appendChild(audio);
   currentEpisodeId = episodeId;
 
-  // Resume position
-  if (episode.playbackPosition > 30 && !episode.completed) {
-    audio.currentTime = episode.playbackPosition;
-  }
+  pendingSeekPosition =
+    episode.playbackPosition > 30 && !episode.completed
+      ? episode.playbackPosition
+      : null;
 
   audio.addEventListener("timeupdate", handleTimeUpdate);
   audio.addEventListener("ended", handleEnded);
   audio.addEventListener("play", notify);
   audio.addEventListener("pause", notify);
-  audio.addEventListener("loadedmetadata", notify);
+  audio.addEventListener("loadedmetadata", handleLoadedMetadata);
   audio.addEventListener("durationchange", updateMediaSessionPosition);
   audio.addEventListener("timeupdate", updateMediaSessionPosition);
+  audio.addEventListener("error", handlePlaybackError);
 
-  await audio.play();
+  try {
+    await audio.play();
+  } catch (error) {
+    cleanupAudio(false);
+    throw new Error(getPlaybackErrorMessage(error));
+  }
 
   // Save position every 5 seconds
   saveInterval = setInterval(() => savePosition(), 5000);
@@ -89,7 +103,7 @@ export function pause() {
 export function togglePlayPause() {
   if (!audio) return;
   if (audio.paused) {
-    void audio.play().catch(() => notify());
+    resumePlayback();
   } else {
     audio.pause();
   }
@@ -118,9 +132,13 @@ export function setSpeed(rate: number) {
 }
 
 export function stop() {
+  cleanupAudio(true);
+}
+
+function cleanupAudio(save: boolean) {
   if (saveInterval) clearInterval(saveInterval);
   saveInterval = null;
-  void savePosition();
+  if (save) void savePosition();
 
   if (audio) {
     audio.pause();
@@ -128,9 +146,10 @@ export function stop() {
     audio.removeEventListener("ended", handleEnded);
     audio.removeEventListener("play", notify);
     audio.removeEventListener("pause", notify);
-    audio.removeEventListener("loadedmetadata", notify);
+    audio.removeEventListener("loadedmetadata", handleLoadedMetadata);
     audio.removeEventListener("durationchange", updateMediaSessionPosition);
     audio.removeEventListener("timeupdate", updateMediaSessionPosition);
+    audio.removeEventListener("error", handlePlaybackError);
     audio.src = "";
     audio.remove();
     audio = null;
@@ -142,12 +161,29 @@ export function stop() {
   }
 
   currentEpisodeId = null;
+  pendingSeekPosition = null;
   notify();
 }
 
 function handleTimeUpdate() {
   // Notify UI for progress updates
   notify();
+}
+
+function handleLoadedMetadata() {
+  if (audio && pendingSeekPosition !== null) {
+    const position = Number.isFinite(audio.duration) && audio.duration > 0
+      ? Math.min(pendingSeekPosition, audio.duration)
+      : pendingSeekPosition;
+    try {
+      audio.currentTime = position;
+    } catch {
+      // Some streams do not become seekable immediately after metadata loads.
+    }
+    pendingSeekPosition = null;
+  }
+  notify();
+  updateMediaSessionPosition();
 }
 
 async function handleEnded() {
@@ -158,6 +194,37 @@ async function handleEnded() {
     lastPlayed: Date.now(),
   });
   notify();
+}
+
+function handlePlaybackError() {
+  const message = getPlaybackErrorMessage();
+  if ((audio?.currentTime ?? 0) > 0) void savePosition();
+  playbackErrorHandler?.(message);
+  notify();
+}
+
+function resumePlayback() {
+  void audio?.play().catch((error) => {
+    playbackErrorHandler?.(getPlaybackErrorMessage(error));
+    notify();
+  });
+}
+
+function getPlaybackErrorMessage(error?: unknown): string {
+  if (error instanceof Error && error.message) return `Playback failed: ${error.message}`;
+
+  switch (audio?.error?.code) {
+    case 1:
+      return "Playback was interrupted";
+    case 2:
+      return "Playback stopped because of a network error";
+    case 3:
+      return "This episode could not be decoded";
+    case 4:
+      return "This episode's audio format is not supported";
+    default:
+      return "Playback failed";
+  }
 }
 
 async function savePosition() {
@@ -176,29 +243,36 @@ async function savePosition() {
 function updateMediaSession(episode: Episode) {
   if (!("mediaSession" in navigator)) return;
 
-  navigator.mediaSession.metadata = new MediaMetadata({
-    title: episode.title,
-    artist: "Podcast",
-    artwork: [],
-  });
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: episode.title,
+      artist: "Podcast",
+      artwork: [],
+    });
+  } catch {
+    // Playback remains usable on browsers with partial Media Session support.
+  }
 
-  navigator.mediaSession.setActionHandler("play", () => {
-    void audio?.play();
-    notify();
+  setMediaSessionAction("play", () => {
+    resumePlayback();
   });
-
-  navigator.mediaSession.setActionHandler("pause", () => {
+  setMediaSessionAction("pause", () => {
     audio?.pause();
     notify();
   });
+  setMediaSessionAction("seekbackward", () => skip(-30));
+  setMediaSessionAction("seekforward", () => skip(30));
+}
 
-  navigator.mediaSession.setActionHandler("seekbackward", () => {
-    skip(-30);
-  });
-
-  navigator.mediaSession.setActionHandler("seekforward", () => {
-    skip(30);
-  });
+function setMediaSessionAction(
+  action: MediaSessionAction,
+  handler: MediaSessionActionHandler
+) {
+  try {
+    navigator.mediaSession.setActionHandler(action, handler);
+  } catch {
+    // Individual actions are optional across browser implementations.
+  }
 }
 
 function updateMediaSessionPosition() {
@@ -206,12 +280,16 @@ function updateMediaSessionPosition() {
   const duration = audio.duration;
   if (!Number.isFinite(duration) || duration <= 0) return;
 
-  navigator.mediaSession.playbackState = audio.paused ? "paused" : "playing";
-  navigator.mediaSession.setPositionState({
-    duration,
-    playbackRate: audio.playbackRate,
-    position: Math.min(audio.currentTime, duration),
-  });
+  try {
+    navigator.mediaSession.playbackState = audio.paused ? "paused" : "playing";
+    navigator.mediaSession.setPositionState({
+      duration,
+      playbackRate: audio.playbackRate,
+      position: Math.min(audio.currentTime, duration),
+    });
+  } catch {
+    // Position state is an enhancement and must not interrupt playback.
+  }
 }
 
 function saveForPageLifecycle() {

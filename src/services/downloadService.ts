@@ -11,6 +11,7 @@ interface DownloadMessageResult {
 
 const inFlightDownloads = new Map<string, Promise<void>>();
 let downloadQueue = Promise.resolve();
+const DOWNLOAD_RESPONSE_TIMEOUT_MS = 30 * 60 * 1000;
 
 export async function downloadEpisode(
   episodeId: string,
@@ -57,7 +58,9 @@ async function performDownload(
 
     await downloadToIndexedDb(episodeId, episode.audioUrl, onProgress);
   } catch (error) {
-    await db.episodes.update(episodeId, { downloadPending: false });
+    await db.episodes.update(episodeId, {
+      downloadPending: shouldRetryDownload(error),
+    });
     throw error;
   }
 }
@@ -69,7 +72,13 @@ function requestServiceWorkerDownload(
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const channel = new MessageChannel();
+    const timeout = setTimeout(() => {
+      channel.port1.close();
+      reject(new Error("Download timed out. It will retry later."));
+    }, DOWNLOAD_RESPONSE_TIMEOUT_MS);
+
     channel.port1.onmessage = (event: MessageEvent<DownloadMessageResult>) => {
+      clearTimeout(timeout);
       channel.port1.close();
       if (event.data.ok) {
         resolve();
@@ -77,11 +86,26 @@ function requestServiceWorkerDownload(
         reject(new Error(event.data.error || "Download failed"));
       }
     };
-    worker.postMessage(
-      { type: "DOWNLOAD_AUDIO", episodeId, audioUrl },
-      [channel.port2]
-    );
+    try {
+      worker.postMessage(
+        { type: "DOWNLOAD_AUDIO", episodeId, audioUrl },
+        [channel.port2]
+      );
+    } catch (error) {
+      clearTimeout(timeout);
+      channel.port1.close();
+      reject(error);
+    }
   });
+}
+
+function shouldRetryDownload(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  const status = message.match(/HTTP\s+(\d{3})|failed:\s*(\d{3})/i);
+  if (!status) return true;
+
+  const code = Number(status[1] || status[2]);
+  return code === 408 || code === 429 || code >= 500;
 }
 
 async function getDownloadWorker(): Promise<ServiceWorker | null> {
@@ -158,15 +182,60 @@ export async function deleteDownload(episodeId: string): Promise<void> {
 }
 
 export async function resumePendingDownloads(): Promise<void> {
+  await reconcileDownloads();
   const episodes = await db.episodes.toArray();
   const pending = episodes.filter((episode) => episode.downloadPending);
   await Promise.allSettled(pending.map((episode) => downloadEpisode(episode.id)));
 }
 
-async function removeCachedAudio(audioUrl: string): Promise<void> {
+export async function reconcileDownloads(): Promise<void> {
+  const episodes = await db.episodes.toArray();
+  const storedDownloads = episodes.filter(
+    (episode) => (episode.downloaded || episode.downloadPending) && !episode.localBlob
+  );
+  if (storedDownloads.length === 0 || !("caches" in window)) return;
+
+  let cache: Cache;
+  try {
+    cache = await caches.open(AUDIO_CACHE_NAME);
+  } catch (error) {
+    console.warn("Unable to inspect downloaded audio cache", error);
+    return;
+  }
+
+  await Promise.all(storedDownloads.map(async (episode) => {
+    let cached: Response | undefined;
+    try {
+      cached = await cache.match(episode.audioUrl);
+    } catch (error) {
+      console.warn("Unable to inspect cached episode", episode.audioUrl, error);
+      return;
+    }
+
+    if (cached) {
+      if (!episode.downloaded || episode.downloadPending) {
+        await db.episodes.update(episode.id, {
+          downloaded: true,
+          downloadPending: false,
+        });
+      }
+    } else if (episode.downloaded) {
+      await db.episodes.update(episode.id, {
+        downloaded: false,
+        downloadPending: episode.downloadPending ?? false,
+      });
+    }
+  }));
+}
+
+export async function removeCachedAudio(audioUrl: string): Promise<void> {
   if (!("caches" in window)) return;
-  const cache = await caches.open(AUDIO_CACHE_NAME);
-  await cache.delete(audioUrl);
+  try {
+    const cache = await caches.open(AUDIO_CACHE_NAME);
+    await cache.delete(audioUrl);
+  } catch (error) {
+    console.warn("Unable to remove cached audio", error);
+  }
 }
 
 /**

@@ -1,9 +1,18 @@
-import { afterEach, describe, it, expect, vi } from "vitest";
+import "fake-indexeddb/auto";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import {
   fetchAndParseFeed,
   hashString,
   parseDuration,
+  refreshPodcast,
+  subscribeToPodcast,
 } from "../rssService";
+import { db } from "../db";
+
+beforeEach(async () => {
+  await db.podcasts.clear();
+  await db.episodes.clear();
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -56,6 +65,11 @@ describe("parseDuration", () => {
   it("handles 0:00:30 (30 seconds)", () => {
     expect(parseDuration("0:00:30")).toBe(30);
   });
+
+  it("returns 0 for malformed durations", () => {
+    expect(parseDuration("1:not-a-number")).toBe(0);
+    expect(parseDuration(-10)).toBe(0);
+  });
 });
 
 describe("fetchAndParseFeed", () => {
@@ -81,6 +95,86 @@ describe("fetchAndParseFeed", () => {
       title: "Episode One",
       audioUrl: "https://example.com/one.m4a",
       duration: 90,
+    });
+  });
+
+  describe("feed persistence", () => {
+    it("keeps episodes from different podcasts when their GUIDs collide", async () => {
+      vi.stubGlobal("fetch", vi.fn((url: string) => Promise.resolve(
+        new Response(`<?xml version="1.0"?>
+          <rss><channel>
+            <title>${url.includes("one") ? "One" : "Two"}</title>
+            <item>
+              <title>Episode</title>
+              <guid>1</guid>
+              <enclosure url="https://example.com/${url.includes("one") ? "one" : "two"}.mp3"/>
+            </item>
+          </channel></rss>`, { status: 200 })
+      )));
+
+      await subscribeToPodcast("https://example.com/one.xml");
+      await subscribeToPodcast("https://example.com/two.xml");
+
+      const episodes = await db.episodes.toArray();
+      expect(episodes).toHaveLength(2);
+      expect(new Set(episodes.map((episode) => episode.podcastId)).size).toBe(2);
+
+      const firstPodcast = await db.podcasts
+        .where("rssUrl")
+        .equals("https://example.com/one.xml")
+        .first();
+      const secondPodcast = await db.podcasts
+        .where("rssUrl")
+        .equals("https://example.com/two.xml")
+        .first();
+      const secondEpisodeId = episodes.find(
+        (episode) => episode.podcastId === secondPodcast?.id
+      )?.id;
+
+      await db.episodes.where("podcastId").equals(firstPodcast!.id).delete();
+      await db.podcasts.delete(firstPodcast!.id);
+      await refreshPodcast(secondPodcast!.id);
+
+      const refreshedEpisodes = await db.episodes.toArray();
+      expect(refreshedEpisodes).toHaveLength(1);
+      expect(refreshedEpisodes[0].id).toBe(secondEpisodeId);
+    });
+
+    it("refreshes episode metadata while preserving playback state", async () => {
+      let updated = false;
+      vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(
+        new Response(`<?xml version="1.0"?>
+          <rss><channel>
+            <title>Podcast</title>
+            <item>
+              <title>${updated ? "Corrected title" : "Original title"}</title>
+              <guid>episode-1</guid>
+              <enclosure url="https://example.com/${updated ? "new" : "old"}.mp3"/>
+            </item>
+          </channel></rss>`, { status: 200 })
+      )));
+
+      const { podcast } = await subscribeToPodcast("https://example.com/feed.xml");
+      const [episode] = await db.episodes.toArray();
+      await db.episodes.update(episode.id, {
+        playbackPosition: 123,
+        completed: true,
+        downloaded: true,
+        localBlob: new Blob(["audio"]),
+      });
+
+      updated = true;
+      await refreshPodcast(podcast.id);
+
+      const refreshed = await db.episodes.get(episode.id);
+      expect(refreshed).toMatchObject({
+        title: "Corrected title",
+        audioUrl: "https://example.com/new.mp3",
+        playbackPosition: 123,
+        completed: true,
+        downloaded: false,
+      });
+      expect(refreshed?.localBlob).toBeUndefined();
     });
   });
 

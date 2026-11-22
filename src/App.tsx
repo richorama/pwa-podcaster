@@ -85,12 +85,19 @@ function AppShell() {
   const [dbError, setDbError] = useState<string | null>(null);
 
   useEffect(() => {
+    const retryDownloads = () => {
+      void resumePendingDownloads();
+    };
+
     db.open()
       .then(() => {
         setDbReady(true);
-        void resumePendingDownloads();
+        retryDownloads();
       })
       .catch((err) => setDbError(err.message || "Failed to open database"));
+
+    window.addEventListener("online", retryDownloads);
+    return () => window.removeEventListener("online", retryDownloads);
   }, []);
 
   if (dbError) {

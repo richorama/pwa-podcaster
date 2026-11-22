@@ -1,5 +1,6 @@
 import { XMLParser } from "fast-xml-parser";
 import { db, type Episode, type Podcast } from "./db";
+import { removeCachedAudio } from "./downloadService";
 
 const parser = new XMLParser({
   ignoreAttributes: false,
@@ -120,11 +121,13 @@ export function hashString(str: string): string {
 
 export function parseDuration(raw: string | number | undefined): number {
   if (!raw) return 0;
-  if (typeof raw === "number") return raw;
+  if (typeof raw === "number") return Number.isFinite(raw) && raw >= 0 ? raw : 0;
   const parts = raw.split(":").map(Number);
+  if (parts.some((part) => !Number.isFinite(part) || part < 0)) return 0;
   if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
   if (parts.length === 2) return parts[0] * 60 + parts[1];
-  return parseInt(raw, 10) || 0;
+  const seconds = Number.parseInt(raw, 10);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : 0;
 }
 
 function makeEpisodeId(podcastId: string, guid: unknown): string {
@@ -191,7 +194,7 @@ async function fetchViaRss2Json(rssUrl: string): Promise<{
   episodes: Episode[];
 }> {
   const endpoint =
-    `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(rssUrl)}`;
+    `https://api.rss2json.com/v1/api.json?count=1000&rss_url=${encodeURIComponent(rssUrl)}`;
   const response = await fetchWithTimeout(endpoint);
   if (!response.ok) {
     throw new Error(`RSS fallback failed: HTTP ${response.status}`);
@@ -254,27 +257,11 @@ export async function fetchAndParseFeed(rssUrl: string): Promise<{
 
 export async function subscribeToPodcast(rssUrl: string) {
   const { podcast, episodes } = await fetchAndParseFeed(rssUrl);
-
-  const newEpisodeIds: string[] = [];
-  await db.transaction("rw", db.podcasts, db.episodes, async () => {
-    await db.podcasts.put(podcast);
-    for (const episode of episodes) {
-      const existing = await db.episodes.get(episode.id);
-      if (!existing) {
-        await db.episodes.put(episode);
-        newEpisodeIds.push(episode.id);
-      }
-    }
-  });
-
-  // Return the top 3 newest new episodes (already sorted newest-first from feed)
-  const top3 = episodes
-    .filter((e) => newEpisodeIds.includes(e.id))
-    .sort((a, b) => b.pubDate - a.pubDate)
-    .slice(0, 3)
-    .map((e) => e.id);
-
-  return { podcast, newEpisodeIds: top3 };
+  const newEpisodeIds = await storeFeed(podcast, episodes);
+  return {
+    podcast,
+    newEpisodeIds: await newestEpisodeIds(newEpisodeIds),
+  };
 }
 
 export async function refreshPodcast(podcastId: string) {
@@ -282,36 +269,84 @@ export async function refreshPodcast(podcastId: string) {
   if (!podcast) throw new Error("Podcast not found");
 
   const { podcast: updated, episodes } = await fetchAndParseFeed(podcast.rssUrl);
+  const newEpisodeIds = await storeFeed(
+    { ...updated, id: podcastId },
+    episodes.map((episode) => ({ ...episode, podcastId }))
+  );
 
+  return newestEpisodeIds(newEpisodeIds);
+}
+
+async function newestEpisodeIds(episodeIds: string[]): Promise<string[]> {
+  const episodes = await db.episodes.bulkGet(episodeIds);
+  return episodes
+    .filter((episode): episode is Episode => Boolean(episode))
+    .sort((a, b) => b.pubDate - a.pubDate)
+    .slice(0, 3)
+    .map((episode) => episode.id);
+}
+
+async function storeFeed(
+  podcast: Podcast,
+  episodes: Episode[]
+): Promise<string[]> {
   const newEpisodeIds: string[] = [];
+  const staleAudioUrls: string[] = [];
+
   await db.transaction("rw", db.podcasts, db.episodes, async () => {
-    await db.podcasts.put({ ...updated, id: podcastId });
-    for (const episode of episodes) {
+    await db.podcasts.put(podcast);
+
+    for (const feedEpisode of episodes) {
+      let episode = { ...feedEpisode, podcastId: podcast.id };
+      const legacyCollision = await db.episodes.get(episode.id);
+      const scopedId = hashString(`${podcast.id}:${episode.id}`);
+      const existingScopedEpisode = await db.episodes.get(scopedId);
+      if (
+        (legacyCollision && legacyCollision.podcastId !== podcast.id) ||
+        existingScopedEpisode?.podcastId === podcast.id
+      ) {
+        episode = {
+          ...episode,
+          id: scopedId,
+        };
+      }
+
       const existing = await db.episodes.get(episode.id);
       if (!existing) {
-        await db.episodes.put({ ...episode, podcastId });
+        await db.episodes.put(episode);
         newEpisodeIds.push(episode.id);
+        continue;
       }
+
+      const audioChanged = existing.audioUrl !== episode.audioUrl;
+      if (audioChanged && existing.downloaded) {
+        staleAudioUrls.push(existing.audioUrl);
+      }
+
+      await db.episodes.update(episode.id, {
+        podcastId: podcast.id,
+        title: episode.title,
+        description: episode.description,
+        audioUrl: episode.audioUrl,
+        pubDate: episode.pubDate,
+        duration: episode.duration,
+        ...(audioChanged ? {
+          downloaded: false,
+          downloadPending: false,
+          localBlob: undefined,
+        } : {}),
+      });
     }
   });
 
-  const top3 = episodes
-    .filter((e) => newEpisodeIds.includes(e.id))
-    .sort((a, b) => b.pubDate - a.pubDate)
-    .slice(0, 3)
-    .map((e) => e.id);
-
-  return top3;
+  await Promise.allSettled(staleAudioUrls.map(removeCachedAudio));
+  return newEpisodeIds;
 }
 
 export async function unsubscribe(podcastId: string) {
   const episodes = await db.episodes.where("podcastId").equals(podcastId).toArray();
-  const audioCache = "caches" in window
-    ? await caches.open("podcast-audio-v1")
-    : null;
-
-  await Promise.all(
-    episodes.map((episode) => audioCache?.delete(episode.audioUrl))
+  await Promise.allSettled(
+    episodes.map((episode) => removeCachedAudio(episode.audioUrl))
   );
   await db.transaction("rw", db.podcasts, db.episodes, async () => {
     await db.episodes.where("podcastId").equals(podcastId).delete();

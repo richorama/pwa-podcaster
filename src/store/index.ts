@@ -53,6 +53,9 @@ export const useStore = create<AppState>((set, get) => {
   audioService.subscribe(() => {
     get().syncAudioState();
   });
+  audioService.setPlaybackErrorHandler((message) => {
+    get().addToast(message, "error");
+  });
 
   return {
     isPlaying: false,

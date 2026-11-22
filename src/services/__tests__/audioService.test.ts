@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // Mock db
 vi.mock("../db", () => {
@@ -29,6 +29,10 @@ beforeEach(() => {
   audioService.stop();
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe("audioService", () => {
   describe("subscribe/notify", () => {
     it("subscribe returns unsubscribe function", () => {
@@ -56,6 +60,29 @@ describe("audioService", () => {
       await expect(audioService.play("nonexistent")).rejects.toThrow(
         "Episode not found"
       );
+    });
+
+    it("cleans up the player when the browser rejects playback", async () => {
+      store.set("ep1", {
+        id: "ep1",
+        audioUrl: "https://example.com/ep1.mp3",
+        downloaded: false,
+        playbackPosition: 0,
+        completed: false,
+      });
+      const element = document.createElement("audio");
+      vi.spyOn(element, "play").mockRejectedValue(new Error("unsupported source"));
+      vi.spyOn(element, "pause").mockImplementation(() => undefined);
+      vi.stubGlobal("Audio", function AudioMock() {
+        return element;
+      });
+
+      await expect(audioService.play("ep1"))
+        .rejects.toThrow("Playback failed: unsupported source");
+
+      expect(audioService.getAudio()).toBeNull();
+      expect(audioService.getCurrentEpisodeId()).toBeNull();
+      expect(element.isConnected).toBe(false);
     });
   });
 

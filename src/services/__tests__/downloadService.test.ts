@@ -7,6 +7,7 @@ vi.mock("../db", () => {
     db: {
       episodes: {
         get: vi.fn((id: string) => Promise.resolve(episodes.get(id))),
+        toArray: vi.fn(() => Promise.resolve([...episodes.values()])),
         update: vi.fn((id: string, changes: any) => {
           const existing = episodes.get(id);
           if (existing) episodes.set(id, { ...existing, ...changes });
@@ -19,7 +20,11 @@ vi.mock("../db", () => {
   };
 });
 
-import { deleteDownload, getAudioUrl } from "../downloadService";
+import {
+  deleteDownload,
+  getAudioUrl,
+  reconcileDownloads,
+} from "../downloadService";
 import { db } from "../db";
 
 const store = (db.episodes as any)._store as Map<string, any>;
@@ -75,5 +80,48 @@ describe("getAudioUrl", () => {
 
     const url = await getAudioUrl("ep1");
     expect(url).toMatch(/^blob:/);
+  });
+});
+
+describe("reconcileDownloads", () => {
+  it("repairs a completed background download after the app was closed", async () => {
+    store.set("ep1", {
+      id: "ep1",
+      downloaded: false,
+      downloadPending: true,
+      audioUrl: "https://example.com/ep1.mp3",
+    });
+    const match = vi.fn().mockResolvedValue(new Response("audio"));
+    vi.stubGlobal("caches", {
+      open: vi.fn().mockResolvedValue({ match }),
+    });
+
+    await reconcileDownloads();
+
+    expect(db.episodes.update).toHaveBeenCalledWith("ep1", {
+      downloaded: true,
+      downloadPending: false,
+    });
+  });
+
+  it("clears a stale downloaded flag when browser storage evicts the audio", async () => {
+    store.set("ep1", {
+      id: "ep1",
+      downloaded: true,
+      downloadPending: false,
+      audioUrl: "https://example.com/ep1.mp3",
+    });
+    vi.stubGlobal("caches", {
+      open: vi.fn().mockResolvedValue({
+        match: vi.fn().mockResolvedValue(undefined),
+      }),
+    });
+
+    await reconcileDownloads();
+
+    expect(db.episodes.update).toHaveBeenCalledWith("ep1", {
+      downloaded: false,
+      downloadPending: false,
+    });
   });
 });
