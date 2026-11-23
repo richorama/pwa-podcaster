@@ -229,6 +229,56 @@ describe("fetchAndParseFeed", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("uses the unauthenticated item limit and bypasses stale converter caches without changing feed identity", async () => {
+    let timestamp = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => timestamp);
+    const rssUrl = "https://example.com/feed.xml?format=rss";
+    const requestedFeeds: string[] = [];
+    const fetchMock = vi.fn((url: string) => {
+      if (!url.startsWith("https://api.rss2json.com/")) {
+        return Promise.reject(new TypeError("Failed to fetch"));
+      }
+      const endpoint = new URL(url);
+      if (Number(endpoint.searchParams.get("count")) > 100) {
+        return Promise.resolve(new Response("Item limit exceeded", { status: 422 }));
+      }
+      const requestedFeed = endpoint.searchParams.get("rss_url")!;
+      requestedFeeds.push(requestedFeed);
+      const fresh = new URL(requestedFeed).searchParams.get("_podcaster_refresh")
+        === String(timestamp);
+      return Promise.resolve(new Response(JSON.stringify({
+        status: "ok",
+        feed: { title: "Test Podcast" },
+        items: fresh ? [{
+          title: "New episode",
+          guid: "new-episode",
+          enclosure: { link: "https://example.com/new.m4a" },
+        }] : [],
+      }), { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    try {
+      const first = await fetchAndParseFeed(rssUrl);
+      timestamp += 1000;
+      const second = await fetchAndParseFeed(rssUrl);
+
+      expect(first.episodes[0].title).toBe("New episode");
+      expect(second.episodes[0].title).toBe("New episode");
+      expect(second.podcast).toMatchObject({
+        id: hashString(rssUrl),
+        rssUrl,
+      });
+      expect(second.episodes[0].id).toBe(first.episodes[0].id);
+      expect(requestedFeeds[0]).not.toBe(requestedFeeds[1]);
+      for (const requestedFeed of requestedFeeds) {
+        expect(new URL(requestedFeed).searchParams.get("format")).toBe("rss");
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
   it("skips JSON feed items without an audio enclosure", async () => {
     const fetchMock = vi.fn((url: string) => {
       if (url.startsWith("https://api.rss2json.com/")) {

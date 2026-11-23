@@ -193,8 +193,11 @@ async function fetchViaRss2Json(rssUrl: string): Promise<{
   podcast: Podcast;
   episodes: Episode[];
 }> {
+  const requestUrl = new URL(rssUrl);
+  // The converter caches by feed URL, independently of browser caching.
+  requestUrl.searchParams.set("_podcaster_refresh", String(Date.now()));
   const endpoint =
-    `https://api.rss2json.com/v1/api.json?count=1000&rss_url=${encodeURIComponent(rssUrl)}`;
+    `https://api.rss2json.com/v1/api.json?count=100&rss_url=${encodeURIComponent(requestUrl.href)}`;
   const response = await fetchWithTimeout(endpoint);
   if (!response.ok) {
     throw new Error(`RSS fallback failed: HTTP ${response.status}`);
