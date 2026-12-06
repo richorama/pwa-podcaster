@@ -299,22 +299,30 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Add") { _, _ ->
                 val url = input.text.toString()
-                runBusy("Adding podcast…") { app.repository.subscribe(url) } {
-                    queueNewDownloads(it.newEpisodeIds)
-                    showPodcasts()
-                    toast("Subscribed to ${it.podcast.title}")
-                }
+                runBusy(
+                    message = "Adding podcast…",
+                    work = { app.repository.subscribe(url) },
+                    success = {
+                        queueNewDownloads(it.newEpisodeIds)
+                        showPodcasts()
+                        toast("Subscribed to ${it.podcast.title}")
+                    }
+                )
             }
             .show()
     }
 
     private fun refreshPodcast(podcast: Podcast) {
-        runBusy("Refreshing…") { app.repository.refresh(podcast.id) } {
-            queueNewDownloads(it.newEpisodeIds)
-            currentPodcast = it.podcast
-            showPodcast(it.podcast)
-            toast(if (it.newEpisodeIds.isEmpty()) "Feed is up to date" else "${it.newEpisodeIds.size} new episodes")
-        }
+        runBusy(
+            message = "Refreshing…",
+            work = { app.repository.refresh(podcast.id) },
+            success = {
+                queueNewDownloads(it.newEpisodeIds)
+                currentPodcast = it.podcast
+                showPodcast(it.podcast)
+                toast(if (it.newEpisodeIds.isEmpty()) "Feed is up to date" else "${it.newEpisodeIds.size} new episodes")
+            }
+        )
     }
 
     private fun refreshAll() {
@@ -324,10 +332,10 @@ class MainActivity : AppCompatActivity() {
                 app.database.podcasts().map { podcast ->
                     runCatching { app.repository.refresh(podcast.id) }
                 }
-                result.mapNotNull { it.getOrNull() }
-                    .flatMap { it.newEpisodeIds }
-                    .let(::queueNewDownloads)
             }
+            result.mapNotNull { it.getOrNull() }
+                .flatMap { it.newEpisodeIds }
+                .let(::queueNewDownloads)
             primaryButton.isEnabled = true
             loadEpisodes()
             val failures = result.count { it.isFailure }
@@ -390,14 +398,14 @@ class MainActivity : AppCompatActivity() {
                 } else if (info.state == WorkInfo.State.FAILED) {
                     toast(info.outputData.getString(EpisodeDownloadWorker.KEY_ERROR) ?: "Download failed")
                 }
-
-                private fun queueNewDownloads(episodeIds: List<String>) {
-                    episodeIds.take(3).forEach { episodeId ->
-                        val episode = app.database.episode(episodeId) ?: return@forEach
-                        if (episode.downloadState == DownloadState.NONE) downloadEpisode(episode)
-                    }
-                }
             }
+        }
+    }
+
+    private fun queueNewDownloads(episodeIds: List<String>) {
+        episodeIds.take(3).forEach { episodeId ->
+            val episode = app.database.episode(episodeId) ?: return@forEach
+            if (episode.downloadState == DownloadState.NONE) downloadEpisode(episode)
         }
     }
 

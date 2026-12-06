@@ -22,13 +22,13 @@ class PodcastAdapter(
         val context = parent.context
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setPadding(context.dp(18), context.dp(16), context.dp(18), context.dp(16))
             setBackgroundColor(Color.rgb(30, 41, 59))
             layoutParams = ViewGroup.MarginLayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                setMargins(dp(12), dp(6), dp(12), dp(6))
+                setMargins(context.dp(12), context.dp(6), context.dp(12), context.dp(6))
             }
         }
         val title = TextView(context).apply {
@@ -40,7 +40,7 @@ class PodcastAdapter(
             setTextColor(Color.rgb(148, 163, 184))
             textSize = 13f
             maxLines = 2
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, context.dp(6), 0, 0)
         }
         root.addView(title)
         root.addView(description)
