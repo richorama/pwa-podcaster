@@ -4,6 +4,14 @@ An offline-first Progressive Web App for subscribing to and listening to podcast
 
 **Live:** https://richorama.github.io/pwa-podcaster/
 
+## Native Android app
+
+The repository also contains a native Kotlin app designed for reliable
+screen-locked playback using Android Media3. Signed sideloadable APKs and
+Samsung Galaxy installation instructions are available on the
+[Releases page](https://github.com/richorama/pwa-podcaster/releases) and in
+[`android/README.md`](android/README.md).
+
 ## Features
 
 - **Subscribe** to podcasts via RSS feed URL
