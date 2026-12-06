@@ -2,6 +2,8 @@ package com.richorama.podcaster
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
@@ -19,10 +21,13 @@ import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -34,6 +39,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.android.material.button.MaterialButton
 import com.richorama.podcaster.download.EpisodeDownloadWorker
 import com.richorama.podcaster.model.DownloadState
 import com.richorama.podcaster.model.Episode
@@ -50,9 +56,9 @@ import java.io.File
 class MainActivity : AppCompatActivity() {
     private lateinit var app: PodcasterApplication
     private lateinit var titleView: TextView
-    private lateinit var backButton: Button
-    private lateinit var primaryButton: Button
-    private lateinit var secondaryButton: Button
+    private lateinit var backButton: MaterialButton
+    private lateinit var primaryButton: MaterialButton
+    private lateinit var secondaryButton: MaterialButton
     private lateinit var recycler: RecyclerView
     private lateinit var playerPanel: LinearLayout
     private lateinit var playerTitle: TextView
@@ -70,6 +76,12 @@ class MainActivity : AppCompatActivity() {
     private val speeds = floatArrayOf(1f, 1.25f, 1.5f, 2f)
     private var speedIndex = 2
     private var userSeeking = false
+    private var episodeLoadGeneration = 0
+    private val navigateBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            showPodcasts()
+        }
+    }
 
     private val updatePlayer = object : Runnable {
         override fun run() {
@@ -84,10 +96,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, navigateBack)
         app = application as PodcasterApplication
         setContentView(createContentView())
         requestNotificationPermission()
         showPodcasts()
+        showCrashReport()
     }
 
     override fun onStart() {
@@ -104,40 +118,60 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
-    override fun onBackPressed() {
-        if (currentPodcast != null || showingAllEpisodes) {
-            showPodcasts()
-        } else {
-            super.onBackPressed()
-        }
-    }
-
     private fun createContentView(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(15, 23, 42))
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
         }
         val toolbar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
             setBackgroundColor(Color.rgb(15, 23, 42))
         }
-        backButton = Button(this).apply {
-            text = "‹"
+        backButton = MaterialButton(this).apply {
+            setIconResource(R.drawable.ic_arrow_back)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            contentDescription = "Back"
+            minimumWidth = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
             visibility = View.GONE
             setOnClickListener { showPodcasts() }
         }
         titleView = TextView(this).apply {
             text = getString(R.string.app_name)
             textSize = 20f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(Color.WHITE)
             setPadding(dp(10), 0, dp(10), 0)
         }
-        primaryButton = Button(this)
-        secondaryButton = Button(this)
+        primaryButton = MaterialButton(this)
+        secondaryButton = MaterialButton(this)
+        listOf(primaryButton, secondaryButton).forEach {
+            it.minimumWidth = dp(48)
+            it.setPadding(dp(12), 0, dp(12), 0)
+            it.iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+        }
+        val titleColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(titleView)
+            addView(TextView(context).apply {
+                text = "v${BuildConfig.VERSION_NAME}"
+                textSize = 11f
+                setTextColor(Color.rgb(148, 163, 184))
+                setPadding(dp(10), 0, 0, 0)
+            })
+        }
         toolbar.addView(backButton)
         toolbar.addView(
-            titleView,
+            titleColumn,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
         toolbar.addView(secondaryButton)
@@ -177,29 +211,28 @@ class MainActivity : AppCompatActivity() {
                     userSeeking = true
                 }
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                    val controller = mediaController ?: return
-                    val duration = controller.duration
-                    if (duration > 0 && seekBar != null) {
-                        controller.seekTo(duration * seekBar.progress / seekBar.max)
+                    val controller = mediaController
+                    if (controller != null && controller.duration > 0 && seekBar != null) {
+                        controller.seekTo(controller.duration * seekBar.progress / seekBar.max)
                     }
                     userSeeking = false
                 }
             })
         }
         val controls = LinearLayout(this).apply { gravity = Gravity.CENTER }
-        val rewind = Button(this).apply {
+        val rewind = MaterialButton(this).apply {
             text = "−30"
             setOnClickListener {
                 mediaController?.let { it.seekTo((it.currentPosition - 30_000).coerceAtLeast(0)) }
             }
         }
-        playPauseButton = Button(this).apply {
+        playPauseButton = MaterialButton(this).apply {
             text = "Play"
             setOnClickListener {
                 mediaController?.let { if (it.isPlaying) it.pause() else it.play() }
             }
         }
-        val forward = Button(this).apply {
+        val forward = MaterialButton(this).apply {
             text = "+30"
             setOnClickListener {
                 mediaController?.let {
@@ -208,7 +241,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        speedButton = Button(this).apply {
+        speedButton = MaterialButton(this).apply {
             text = "1.5×"
             setOnClickListener {
                 speedIndex = (speedIndex + 1) % speeds.size
@@ -217,10 +250,12 @@ class MainActivity : AppCompatActivity() {
                 text = "${speed}×"
             }
         }
-        controls.addView(rewind)
-        controls.addView(playPauseButton)
-        controls.addView(forward)
-        controls.addView(speedButton)
+        listOf(rewind, playPauseButton, forward, speedButton).forEach {
+            it.minimumWidth = 0
+            it.setPadding(0, 0, 0, 0)
+            it.textSize = 12f
+            controls.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
         panel.addView(playerTitle)
         panel.addView(seekBar)
         panel.addView(controls)
@@ -230,16 +265,21 @@ class MainActivity : AppCompatActivity() {
     private fun showPodcasts() {
         currentPodcast = null
         showingAllEpisodes = false
+        navigateBack.isEnabled = false
         backButton.visibility = View.GONE
-        titleView.text = "Podcaster Native ${BuildConfig.VERSION_NAME}"
+        titleView.text = "Podcasts"
         recycler.adapter = podcastAdapter
         primaryButton.apply {
-            text = "Add"
+            text = ""
+            contentDescription = "Add podcast"
+            setIconResource(R.drawable.ic_add)
             setOnClickListener { showAddFeedDialog() }
         }
         secondaryButton.apply {
             visibility = View.VISIBLE
-            text = "All"
+            text = ""
+            contentDescription = "All episodes"
+            setIconResource(R.drawable.ic_episodes)
             setOnClickListener { showAllEpisodes() }
         }
         lifecycleScope.launch {
@@ -250,16 +290,21 @@ class MainActivity : AppCompatActivity() {
     private fun showPodcast(podcast: Podcast) {
         currentPodcast = podcast
         showingAllEpisodes = false
+        navigateBack.isEnabled = true
         backButton.visibility = View.VISIBLE
         titleView.text = podcast.title
         recycler.adapter = episodeAdapter
         primaryButton.apply {
-            text = "Refresh"
+            text = ""
+            contentDescription = "Refresh podcast"
+            setIconResource(R.drawable.ic_refresh)
             setOnClickListener { refreshPodcast(podcast) }
         }
         secondaryButton.apply {
             visibility = View.VISIBLE
-            text = "Delete"
+            text = ""
+            contentDescription = "Unsubscribe"
+            setIconResource(R.drawable.ic_delete)
             setOnClickListener { confirmDeletePodcast(podcast) }
         }
         loadEpisodes()
@@ -268,11 +313,14 @@ class MainActivity : AppCompatActivity() {
     private fun showAllEpisodes() {
         currentPodcast = null
         showingAllEpisodes = true
+        navigateBack.isEnabled = true
         backButton.visibility = View.VISIBLE
         titleView.text = "All Episodes"
         recycler.adapter = episodeAdapter
         primaryButton.apply {
-            text = "Refresh"
+            text = ""
+            contentDescription = "Refresh all podcasts"
+            setIconResource(R.drawable.ic_refresh)
             setOnClickListener { refreshAll() }
         }
         secondaryButton.visibility = View.GONE
@@ -280,11 +328,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadEpisodes() {
+        val podcastId = currentPodcast?.id
+        val allEpisodes = showingAllEpisodes
+        val generation = ++episodeLoadGeneration
         lifecycleScope.launch {
             val episodes = withContext(Dispatchers.IO) {
-                app.database.episodes(currentPodcast?.id)
+                app.database.episodes(podcastId)
             }
-            episodeAdapter.submit(episodes)
+            if (episodeLoadGeneration == generation &&
+                currentPodcast?.id == podcastId && showingAllEpisodes == allEpisodes &&
+                recycler.adapter === episodeAdapter
+            ) {
+                episodeAdapter.submit(episodes)
+            }
         }
     }
 
@@ -421,6 +477,7 @@ class MainActivity : AppCompatActivity() {
         val token = SessionToken(this, ComponentName(this, PodcastPlaybackService::class.java))
         controllerFuture = MediaController.Builder(this, token).buildAsync().also { future ->
             future.addListener({
+                if (controllerFuture !== future) return@addListener
                 runCatching { future.get() }
                     .onSuccess { controller ->
                         mediaController = controller
@@ -481,5 +538,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun toast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    private fun showCrashReport() {
+        val report = CrashReport.read(this) ?: return
+        AlertDialog.Builder(this)
+            .setTitle("Podcaster stopped unexpectedly")
+            .setMessage("A crash report is saved on this device. Copy and share it to help diagnose the problem. It may contain private information, so review it before sharing.")
+            .setPositiveButton("Copy report") { _, _ ->
+                val clipboard = getSystemService(ClipboardManager::class.java)
+                clipboard.setPrimaryClip(ClipData.newPlainText("Podcaster crash report", report))
+                toast("Crash report copied")
+            }
+            .setNegativeButton("Delete report") { _, _ -> CrashReport.clear(this) }
+            .setNeutralButton("Later", null)
+            .show()
     }
 }

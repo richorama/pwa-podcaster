@@ -15,6 +15,7 @@ class PodcasterApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashReport.install(this)
         database = PodcastDatabase(this)
         repository = RssRepository(database)
 

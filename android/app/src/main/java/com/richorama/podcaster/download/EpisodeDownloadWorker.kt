@@ -2,6 +2,8 @@ package com.richorama.podcaster.download
 
 import android.app.Notification
 import android.content.Context
+import android.content.pm.ServiceInfo
+import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -17,6 +19,7 @@ import com.richorama.podcaster.PodcasterApplication
 import com.richorama.podcaster.R
 import com.richorama.podcaster.model.DownloadState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.RandomAccessFile
@@ -37,9 +40,8 @@ class EpisodeDownloadWorker(
         val partial = File(directory, "$episodeId.part")
 
         app.database.updateDownload(episodeId, DownloadState.DOWNLOADING)
-        setForeground(createForegroundInfo(episode.title, 0))
-
         try {
+            setForeground(createForegroundInfo(episode.title, 0))
             val existingBytes = partial.takeIf { it.exists() }?.length() ?: 0L
             val connection = URL(episode.audioUrl).openConnection() as HttpURLConnection
             connection.connectTimeout = 20_000
@@ -90,6 +92,8 @@ class EpisodeDownloadWorker(
             check(partial.renameTo(target)) { "Unable to finalize downloaded episode" }
             app.database.updateDownload(episodeId, DownloadState.DOWNLOADED, target.absolutePath)
             Result.success()
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Exception) {
             app.database.updateDownload(episodeId, DownloadState.FAILED)
             if (runAttemptCount < 4 && !isStopped) Result.retry() else {
@@ -110,7 +114,15 @@ class EpisodeDownloadWorker(
             .setOngoing(true)
             .setProgress(100, progress, progress == 0)
             .build()
-        return ForegroundInfo(notificationId(id.toString()), notification)
+        return ForegroundInfo(
+            notificationId(id.toString()),
+            notification,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else {
+                0
+            }
+        )
     }
 
     companion object {
