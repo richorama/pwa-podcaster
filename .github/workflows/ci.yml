@@ -38,7 +38,6 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - uses: android-actions/setup-android@v3
       - working-directory: android
         run: ./gradlew testDebugUnitTest assembleDebug
 
