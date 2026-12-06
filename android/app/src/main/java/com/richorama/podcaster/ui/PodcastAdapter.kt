@@ -1,6 +1,7 @@
 package com.richorama.podcaster.ui
 
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -44,6 +45,11 @@ class PodcastAdapter(
         val artwork = ImageView(context).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             contentDescription = null
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(51, 65, 85))
+                cornerRadius = context.dp(12).toFloat()
+            }
+            clipToOutline = true
         }
         val text = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL

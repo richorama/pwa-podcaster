@@ -1,22 +1,26 @@
 package com.richorama.podcaster
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Html
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -38,8 +42,10 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import coil.load
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.richorama.podcaster.download.EpisodeDownloadWorker
 import com.richorama.podcaster.model.DownloadState
 import com.richorama.podcaster.model.Episode
@@ -59,6 +65,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var backButton: MaterialButton
     private lateinit var primaryButton: MaterialButton
     private lateinit var secondaryButton: MaterialButton
+    private lateinit var addButton: FloatingActionButton
+    private lateinit var podcastHeader: LinearLayout
+    private lateinit var podcastArtwork: ImageView
+    private lateinit var podcastDescription: TextView
+    private lateinit var emptyState: TextView
     private lateinit var recycler: RecyclerView
     private lateinit var playerPanel: LinearLayout
     private lateinit var playerTitle: TextView
@@ -137,10 +148,7 @@ class MainActivity : AppCompatActivity() {
         }
         backButton = MaterialButton(this).apply {
             setIconResource(R.drawable.ic_arrow_back)
-            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
             contentDescription = "Back"
-            minimumWidth = dp(48)
-            setPadding(dp(12), 0, dp(12), 0)
             visibility = View.GONE
             setOnClickListener { showPodcasts() }
         }
@@ -154,10 +162,14 @@ class MainActivity : AppCompatActivity() {
         }
         primaryButton = MaterialButton(this)
         secondaryButton = MaterialButton(this)
-        listOf(primaryButton, secondaryButton).forEach {
+        listOf(backButton, primaryButton, secondaryButton).forEach {
             it.minimumWidth = dp(48)
-            it.setPadding(dp(12), 0, dp(12), 0)
+            it.setPadding(0, 0, 0, 0)
             it.iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            it.iconTint = ColorStateList.valueOf(Color.WHITE)
+            it.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+            it.insetTop = 0
+            it.insetBottom = 0
         }
         val titleColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -169,22 +181,82 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(10), 0, 0, 0)
             })
         }
-        toolbar.addView(backButton)
+        toolbar.addView(backButton, LinearLayout.LayoutParams(dp(48), dp(48)))
         toolbar.addView(
             titleColumn,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
-        toolbar.addView(secondaryButton)
-        toolbar.addView(primaryButton)
+        toolbar.addView(secondaryButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+        toolbar.addView(primaryButton, LinearLayout.LayoutParams(dp(48), dp(48)))
+
+        podcastHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(12))
+            visibility = View.GONE
+        }
+        podcastArtwork = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            contentDescription = null
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(51, 65, 85))
+                cornerRadius = dp(12).toFloat()
+            }
+            clipToOutline = true
+        }
+        podcastDescription = TextView(this).apply {
+            textSize = 13f
+            setTextColor(Color.rgb(148, 163, 184))
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(14), 0, 0, 0)
+        }
+        podcastHeader.addView(podcastArtwork, LinearLayout.LayoutParams(dp(72), dp(72)))
+        podcastHeader.addView(
+            podcastDescription,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
 
         recycler = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             setBackgroundColor(Color.rgb(15, 23, 42))
+            clipToPadding = false
+        }
+        addButton = FloatingActionButton(this).apply {
+            setImageResource(R.drawable.ic_add)
+            contentDescription = "Add podcast"
+            setOnClickListener { showAddFeedDialog() }
+        }
+        emptyState = TextView(this).apply {
+            text = getString(R.string.empty_podcasts)
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            visibility = View.GONE
+        }
+        val content = FrameLayout(this).apply {
+            addView(recycler, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+            addView(emptyState, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ))
+            addView(addButton, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                setMargins(dp(16), dp(16), dp(16), dp(16))
+            })
         }
         playerPanel = createPlayerPanel()
         root.addView(toolbar)
+        root.addView(podcastHeader)
         root.addView(
-            recycler,
+            content,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         )
         root.addView(playerPanel)
@@ -267,14 +339,13 @@ class MainActivity : AppCompatActivity() {
         showingAllEpisodes = false
         navigateBack.isEnabled = false
         backButton.visibility = View.GONE
+        podcastHeader.visibility = View.GONE
+        emptyState.visibility = View.GONE
         titleView.text = "Podcasts"
         recycler.adapter = podcastAdapter
-        primaryButton.apply {
-            text = ""
-            contentDescription = "Add podcast"
-            setIconResource(R.drawable.ic_add)
-            setOnClickListener { showAddFeedDialog() }
-        }
+        primaryButton.visibility = View.GONE
+        addButton.visibility = View.VISIBLE
+        recycler.setPadding(0, 0, 0, dp(88))
         secondaryButton.apply {
             visibility = View.VISIBLE
             text = ""
@@ -283,7 +354,11 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showAllEpisodes() }
         }
         lifecycleScope.launch {
-            podcastAdapter.submit(withContext(Dispatchers.IO) { app.database.podcasts() })
+            val podcasts = withContext(Dispatchers.IO) { app.database.podcasts() }
+            if (recycler.adapter === podcastAdapter) {
+                podcastAdapter.submit(podcasts)
+                emptyState.visibility = if (podcasts.isEmpty()) View.VISIBLE else View.GONE
+            }
         }
     }
 
@@ -292,9 +367,20 @@ class MainActivity : AppCompatActivity() {
         showingAllEpisodes = false
         navigateBack.isEnabled = true
         backButton.visibility = View.VISIBLE
+        podcastHeader.visibility = View.VISIBLE
+        emptyState.visibility = View.GONE
+        podcastArtwork.load(podcast.artworkUrl) {
+            placeholder(R.drawable.ic_play)
+            error(R.drawable.ic_play)
+            crossfade(true)
+        }
+        podcastDescription.text = Html.fromHtml(podcast.description, Html.FROM_HTML_MODE_COMPACT).toString().trim()
+        addButton.visibility = View.GONE
+        recycler.setPadding(0, 0, 0, 0)
         titleView.text = podcast.title
         recycler.adapter = episodeAdapter
         primaryButton.apply {
+            visibility = View.VISIBLE
             text = ""
             contentDescription = "Refresh podcast"
             setIconResource(R.drawable.ic_refresh)
@@ -315,9 +401,14 @@ class MainActivity : AppCompatActivity() {
         showingAllEpisodes = true
         navigateBack.isEnabled = true
         backButton.visibility = View.VISIBLE
+        podcastHeader.visibility = View.GONE
+        emptyState.visibility = View.GONE
+        addButton.visibility = View.GONE
+        recycler.setPadding(0, 0, 0, 0)
         titleView.text = "All Episodes"
         recycler.adapter = episodeAdapter
         primaryButton.apply {
+            visibility = View.VISIBLE
             text = ""
             contentDescription = "Refresh all podcasts"
             setIconResource(R.drawable.ic_refresh)
@@ -518,11 +609,13 @@ class MainActivity : AppCompatActivity() {
     ) {
         lifecycleScope.launch {
             primaryButton.isEnabled = false
+            addButton.isEnabled = false
             toast(message)
             runCatching { withContext(Dispatchers.IO) { work() } }
                 .onSuccess(success)
                 .onFailure { toast(it.message ?: "Operation failed") }
             primaryButton.isEnabled = true
+            addButton.isEnabled = true
         }
     }
 
