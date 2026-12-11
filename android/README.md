@@ -22,6 +22,10 @@ Future APKs can be installed over the existing app because releases use the
 same signing key. Subscriptions from the PWA are not automatically transferred;
 add the RSS feeds again in the native app.
 
+To check for updates, tap the update icon in the Podcasts toolbar. If a newer
+version is available, open its release page and download the APK. Android will
+ask you to approve the installation; updates are not installed silently.
+
 ## Samsung battery settings
 
 The app uses Android's supported foreground media service, but Samsung battery

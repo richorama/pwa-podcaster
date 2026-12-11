@@ -174,14 +174,14 @@ class PodcastDatabase(context: Context) :
             arrayOf(id)
         ).use { cursor -> if (cursor.moveToFirst()) cursor.toEpisode() else null }
 
-    fun updatePlayback(id: String, positionMs: Long, durationMs: Long) {
-        val completed = durationMs > 0 && positionMs.toDouble() / durationMs >= 0.95
+    fun updatePlayback(id: String, positionMs: Long, durationMs: Long, completed: Boolean) {
         writableDatabase.update(
             "episodes",
             ContentValues().apply {
                 put("playback_position_ms", if (completed) 0 else positionMs.coerceAtLeast(0))
                 put("completed", if (completed) 1 else 0)
                 put("last_played", System.currentTimeMillis())
+                if (durationMs > 0) put("duration_seconds", (durationMs / 1000).coerceAtLeast(1))
             },
             "id = ?",
             arrayOf(id)

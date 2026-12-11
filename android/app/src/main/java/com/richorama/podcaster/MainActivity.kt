@@ -1,9 +1,12 @@
 package com.richorama.podcaster
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -17,6 +20,7 @@ import android.text.Html
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -52,6 +56,7 @@ import com.richorama.podcaster.model.Episode
 import com.richorama.podcaster.model.Podcast
 import com.richorama.podcaster.playback.PodcastPlaybackService
 import com.richorama.podcaster.ui.EpisodeAdapter
+import com.richorama.podcaster.ui.LivePlayback
 import com.richorama.podcaster.ui.PodcastAdapter
 import com.richorama.podcaster.ui.dp
 import kotlinx.coroutines.Dispatchers
@@ -74,8 +79,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playerPanel: LinearLayout
     private lateinit var playerTitle: TextView
     private lateinit var seekBar: SeekBar
-    private lateinit var playPauseButton: Button
+    private lateinit var playPauseButton: MaterialButton
     private lateinit var speedButton: Button
+    private lateinit var playerTime: TextView
 
     private val podcastAdapter = PodcastAdapter(::showPodcast)
     private val episodeAdapter = EpisodeAdapter(::playEpisode, ::downloadEpisode, ::deleteDownload)
@@ -88,6 +94,9 @@ class MainActivity : AppCompatActivity() {
     private var speedIndex = 2
     private var userSeeking = false
     private var episodeLoadGeneration = 0
+    private var playRequestGeneration = 0
+    private var isRefreshing = false
+    private var refreshAnimator: ObjectAnimator? = null
     private val navigateBack = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
             showPodcasts()
@@ -118,10 +127,15 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         connectController()
+        updateRefreshIndicator()
         handler.post(updatePlayer)
     }
 
     override fun onStop() {
+        refreshAnimator?.cancel()
+        refreshAnimator = null
+        primaryButton.rotation = 0f
+        playRequestGeneration++
         handler.removeCallbacks(updatePlayer)
         controllerFuture?.let(MediaController::releaseFuture)
         controllerFuture = null
@@ -291,21 +305,31 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         }
+        playerTime = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.rgb(203, 213, 225))
+            gravity = Gravity.END
+        }
         val controls = LinearLayout(this).apply { gravity = Gravity.CENTER }
         val rewind = MaterialButton(this).apply {
-            text = "−30"
+            text = "30"
+            setIconResource(R.drawable.ic_replay_30)
+            contentDescription = "Rewind 30 seconds"
             setOnClickListener {
                 mediaController?.let { it.seekTo((it.currentPosition - 30_000).coerceAtLeast(0)) }
             }
         }
         playPauseButton = MaterialButton(this).apply {
-            text = "Play"
+            setIconResource(R.drawable.ic_play)
+            contentDescription = "Play"
             setOnClickListener {
                 mediaController?.let { if (it.isPlaying) it.pause() else it.play() }
             }
         }
         val forward = MaterialButton(this).apply {
-            text = "+30"
+            text = "30"
+            setIconResource(R.drawable.ic_forward_30)
+            contentDescription = "Forward 30 seconds"
             setOnClickListener {
                 mediaController?.let {
                     val duration = it.duration.takeIf { value -> value > 0 } ?: Long.MAX_VALUE
@@ -315,6 +339,7 @@ class MainActivity : AppCompatActivity() {
         }
         speedButton = MaterialButton(this).apply {
             text = "1.5×"
+            contentDescription = "Playback speed"
             setOnClickListener {
                 speedIndex = (speedIndex + 1) % speeds.size
                 val speed = speeds[speedIndex]
@@ -322,14 +347,24 @@ class MainActivity : AppCompatActivity() {
                 text = "${speed}×"
             }
         }
-        listOf(rewind, playPauseButton, forward, speedButton).forEach {
+        listOf(rewind, playPauseButton, forward, speedButton).forEachIndexed { index, it ->
             it.minimumWidth = 0
-            it.setPadding(0, 0, 0, 0)
-            it.textSize = 12f
-            controls.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            it.setPadding(dp(4), 0, dp(4), 0)
+            it.textSize = 14f
+            it.setTextColor(Color.WHITE)
+            it.backgroundTintList = ColorStateList.valueOf(
+                if (index == 1) Color.rgb(67, 56, 202) else Color.rgb(51, 65, 85)
+            )
+            (it as MaterialButton).iconTint = ColorStateList.valueOf(Color.WHITE)
+            it.iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            it.iconPadding = dp(4)
+            controls.addView(it, LinearLayout.LayoutParams(0, dp(52), 1f).apply {
+                if (index > 0) marginStart = dp(4)
+            })
         }
         panel.addView(playerTitle)
         panel.addView(seekBar)
+        panel.addView(playerTime)
         panel.addView(controls)
         return panel
     }
@@ -343,7 +378,14 @@ class MainActivity : AppCompatActivity() {
         emptyState.visibility = View.GONE
         titleView.text = "Podcasts"
         recycler.adapter = podcastAdapter
-        primaryButton.visibility = View.GONE
+        primaryButton.apply {
+            visibility = View.VISIBLE
+            contentDescription = getString(R.string.check_updates)
+            tooltipText = getString(R.string.check_updates)
+            setIconResource(R.drawable.ic_update)
+            setOnClickListener { checkForUpdates() }
+        }
+        updateRefreshIndicator()
         addButton.visibility = View.VISIBLE
         recycler.setPadding(0, 0, 0, dp(88))
         secondaryButton.apply {
@@ -381,11 +423,13 @@ class MainActivity : AppCompatActivity() {
         recycler.adapter = episodeAdapter
         primaryButton.apply {
             visibility = View.VISIBLE
+            tooltipText = null
             text = ""
             contentDescription = "Refresh podcast"
             setIconResource(R.drawable.ic_refresh)
             setOnClickListener { refreshPodcast(podcast) }
         }
+        updateRefreshIndicator()
         secondaryButton.apply {
             visibility = View.VISIBLE
             text = ""
@@ -409,11 +453,13 @@ class MainActivity : AppCompatActivity() {
         recycler.adapter = episodeAdapter
         primaryButton.apply {
             visibility = View.VISIBLE
+            tooltipText = null
             text = ""
             contentDescription = "Refresh all podcasts"
             setIconResource(R.drawable.ic_refresh)
             setOnClickListener { refreshAll() }
         }
+        updateRefreshIndicator()
         secondaryButton.visibility = View.GONE
         loadEpisodes()
     }
@@ -460,33 +506,67 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshPodcast(podcast: Podcast) {
+        if (isRefreshing) return
+        setRefreshing(true)
         runBusy(
             message = "Refreshing…",
             work = { app.repository.refresh(podcast.id) },
             success = {
                 queueNewDownloads(it.newEpisodeIds)
-                currentPodcast = it.podcast
-                showPodcast(it.podcast)
+                if (currentPodcast?.id == podcast.id) showPodcast(it.podcast)
                 toast(if (it.newEpisodeIds.isEmpty()) "Feed is up to date" else "${it.newEpisodeIds.size} new episodes")
-            }
+            },
+            finished = { setRefreshing(false) }
         )
     }
 
     private fun refreshAll() {
+        if (isRefreshing) return
+        setRefreshing(true)
         lifecycleScope.launch {
-            primaryButton.isEnabled = false
-            val result = withContext(Dispatchers.IO) {
-                app.database.podcasts().map { podcast ->
-                    runCatching { app.repository.refresh(podcast.id) }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    app.database.podcasts().map { podcast ->
+                        runCatching { app.repository.refresh(podcast.id) }
+                    }
                 }
+                result.mapNotNull { it.getOrNull() }
+                    .flatMap { it.newEpisodeIds }
+                    .let(::queueNewDownloads)
+                loadEpisodes()
+                val failures = result.count { it.isFailure }
+                toast(if (failures == 0) "All feeds refreshed" else "$failures feeds failed")
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                toast(error.message ?: "Refresh failed")
+            } finally {
+                setRefreshing(false)
             }
-            result.mapNotNull { it.getOrNull() }
-                .flatMap { it.newEpisodeIds }
-                .let(::queueNewDownloads)
-            primaryButton.isEnabled = true
-            loadEpisodes()
-            val failures = result.count { it.isFailure }
-            toast(if (failures == 0) "All feeds refreshed" else "$failures feeds failed")
+        }
+    }
+
+    private fun setRefreshing(refreshing: Boolean) {
+        isRefreshing = refreshing
+        updateRefreshIndicator()
+    }
+
+    private fun updateRefreshIndicator() {
+        refreshAnimator?.cancel()
+        refreshAnimator = null
+        primaryButton.rotation = 0f
+        val showRefresh = currentPodcast != null || showingAllEpisodes
+        primaryButton.isEnabled = !isRefreshing || !showRefresh
+        if (isRefreshing && showRefresh) {
+            primaryButton.contentDescription = "Refreshing"
+            refreshAnimator = ObjectAnimator.ofFloat(primaryButton, View.ROTATION, 0f, 360f).apply {
+                duration = 900
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                start()
+            }
+        } else if (showRefresh) {
+            primaryButton.contentDescription =
+                if (showingAllEpisodes) "Refresh all podcasts" else "Refresh podcast"
         }
     }
 
@@ -506,31 +586,49 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playEpisode(episode: Episode) {
+        val generation = ++playRequestGeneration
         val controller = mediaController
         if (controller == null) {
             toast("Player is starting. Try again in a moment.")
             return
         }
-        val localFile = episode.localPath?.let(::File)?.takeIf { it.exists() }
-        val uri = localFile?.let(Uri::fromFile) ?: Uri.parse(episode.audioUrl)
-        val item = MediaItem.Builder()
-            .setMediaId(episode.id)
-            .setUri(uri)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(episode.title)
-                    .setArtist(episode.podcastTitle)
-                    .build()
-            )
-            .build()
-        val resumePosition = episode.playbackPositionMs.takeIf {
-            it > 30_000 && !episode.completed
-        } ?: 0
-        controller.setMediaItem(item, resumePosition)
-        controller.setPlaybackSpeed(speeds[speedIndex])
-        controller.prepare()
-        controller.play()
-        renderPlayer()
+        if (controller.currentMediaItem?.mediaId == episode.id) {
+            if (controller.playbackState == Player.STATE_ENDED) {
+                controller.seekTo(0)
+                controller.prepare()
+            }
+            controller.play()
+            renderPlayer()
+            return
+        }
+        lifecycleScope.launch {
+            val latest = withContext(Dispatchers.IO) { app.database.episode(episode.id) }
+            if (generation != playRequestGeneration || mediaController !== controller) return@launch
+            if (latest == null) {
+                toast("Episode is no longer available")
+                return@launch
+            }
+            val localFile = latest.localPath?.let(::File)?.takeIf { it.exists() }
+            val uri = localFile?.let(Uri::fromFile) ?: Uri.parse(latest.audioUrl)
+            val item = MediaItem.Builder()
+                .setMediaId(latest.id)
+                .setUri(uri)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(latest.title)
+                        .setArtist(latest.podcastTitle)
+                        .build()
+                )
+                .build()
+            val resumePosition = latest.playbackPositionMs.takeIf {
+                it > 0 && !latest.completed
+            } ?: 0
+            controller.setMediaItem(item, resumePosition)
+            controller.setPlaybackSpeed(speeds[speedIndex])
+            controller.prepare()
+            controller.play()
+            renderPlayer()
+        }
     }
 
     private fun downloadEpisode(episode: Episode) {
@@ -590,15 +688,34 @@ class MainActivity : AppCompatActivity() {
         val item = controller?.currentMediaItem
         if (controller == null || item == null) {
             playerPanel.visibility = View.GONE
+            episodeAdapter.updatePlayback(null)
             return
         }
+        episodeAdapter.updatePlayback(LivePlayback(
+            item.mediaId, controller.currentPosition, controller.duration,
+            controller.isPlaying, controller.playbackState == Player.STATE_ENDED
+        ))
         playerPanel.visibility = View.VISIBLE
         playerTitle.text = item.mediaMetadata.title ?: "Now playing"
-        playPauseButton.text = if (controller.isPlaying) "Pause" else "Play"
+        playPauseButton.setIconResource(if (controller.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+        playPauseButton.contentDescription = if (controller.isPlaying) "Pause" else "Play"
         speedButton.text = "${controller.playbackParameters.speed}×"
+        playerTime.text = "${formatTime(controller.currentPosition)} / ${formatTime(controller.duration)}"
         if (!userSeeking && controller.duration > 0) {
             seekBar.progress = ((controller.currentPosition * seekBar.max) / controller.duration)
                 .toInt().coerceIn(0, seekBar.max)
+        } else if (!userSeeking) {
+            seekBar.progress = 0
+        }
+    }
+
+    private fun formatTime(milliseconds: Long): String {
+        if (milliseconds < 0) return "--:--"
+        val seconds = milliseconds / 1000
+        return if (seconds >= 3600) {
+            "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+        } else {
+            "%d:%02d".format(seconds / 60, seconds % 60)
         }
     }
 
@@ -606,6 +723,7 @@ class MainActivity : AppCompatActivity() {
         message: String,
         work: () -> T,
         success: (T) -> Unit,
+        finished: () -> Unit = {},
     ) {
         lifecycleScope.launch {
             primaryButton.isEnabled = false
@@ -616,7 +734,31 @@ class MainActivity : AppCompatActivity() {
                 .onFailure { toast(it.message ?: "Operation failed") }
             primaryButton.isEnabled = true
             addButton.isEnabled = true
+            finished()
         }
+    }
+
+    private fun checkForUpdates() {
+        runBusy(
+            message = "Checking for updates…",
+            work = { UpdateChecker.latestVersion() },
+            success = { version ->
+                if (UpdateChecker.isNewerVersion(version, BuildConfig.VERSION_NAME)) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Update available")
+                        .setMessage("Version $version is available. Open the release page to download the APK and install it over this app.")
+                        .setNegativeButton("Later", null)
+                        .setPositiveButton("Open release") { _, _ ->
+                            val url = "https://github.com/richorama/pwa-podcaster/releases/tag/android-v$version"
+                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                .onFailure { toast("Unable to open release page") }
+                        }
+                        .show()
+                } else {
+                    toast("You're running the latest version")
+                }
+            }
+        )
     }
 
     private fun requestNotificationPermission() {

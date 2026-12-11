@@ -2,6 +2,8 @@ package com.richorama.podcaster.ui
 
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.Html
 import android.text.TextUtils
 import android.view.Gravity
@@ -24,10 +26,21 @@ class EpisodeAdapter(
     private val onDeleteDownload: (Episode) -> Unit,
 ) : RecyclerView.Adapter<EpisodeAdapter.Holder>() {
     private var items: List<Episode> = emptyList()
+    private var live: LivePlayback? = null
 
     fun submit(items: List<Episode>) {
         this.items = items
         notifyDataSetChanged()
+    }
+
+    internal fun updatePlayback(playback: LivePlayback?) {
+        val previous = live
+        if (previous == playback) return
+        live = playback
+        val ids = setOfNotNull(previous?.episodeId, playback?.episodeId)
+        items.forEachIndexed { index, episode ->
+            if (episode.id in ids) notifyItemChanged(index)
+        }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -68,6 +81,12 @@ class EpisodeAdapter(
         }
         val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
+            progressTintList = ColorStateList.valueOf(Color.rgb(129, 140, 248))
+        }
+        val status = TextView(context).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(context.dp(10), context.dp(4), context.dp(10), context.dp(4))
         }
         val controls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -102,11 +121,15 @@ class EpisodeAdapter(
         controls.addView(download, LinearLayout.LayoutParams(context.dp(48), context.dp(48)))
         content.addView(title)
         content.addView(metadata)
+        content.addView(status, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = context.dp(8) })
         content.addView(description)
         content.addView(progress)
         content.addView(controls)
         root.addView(content)
-        return Holder(root, title, metadata, description, progress, play, downloadStatus, download)
+        return Holder(root, title, metadata, status, description, progress, play, downloadStatus, download)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
@@ -122,26 +145,35 @@ class EpisodeAdapter(
         } else {
             ""
         }
-        val state = when {
-            episode.completed -> " • Played"
-            episode.playbackPositionMs > 0 -> " • In progress"
-            else -> ""
-        }
-        holder.metadata.text = "${episode.podcastTitle} • $date$duration$state"
+        holder.metadata.text = "${episode.podcastTitle} • $date$duration"
         holder.description.text = Html.fromHtml(episode.description, Html.FROM_HTML_MODE_COMPACT).toString().trim()
         holder.description.visibility = if (holder.description.text.isBlank()) {
             android.view.View.GONE
         } else {
             android.view.View.VISIBLE
         }
-        val percent = if (episode.durationSeconds > 0) {
-            ((episode.playbackPositionMs / 1000.0) / episode.durationSeconds * 100)
-                .toInt().coerceIn(0, 100)
+        val state = episodeProgress(episode, live)
+        holder.status.text = if (state.percent != null && state.label != "Played") {
+            "${state.label} · ${state.percent}%"
         } else {
-            0
+            state.label
         }
-        holder.progress.progress = percent
-        holder.progress.visibility = if (percent > 0) android.view.View.VISIBLE else android.view.View.GONE
+        val color = when (state.label) {
+            "Played" -> Color.rgb(110, 231, 183)
+            "New" -> Color.rgb(165, 180, 252)
+            else -> Color.rgb(253, 186, 116)
+        }
+        holder.status.setTextColor(color)
+        holder.status.background = GradientDrawable().apply {
+            setColor(when (state.label) {
+                "Played" -> Color.rgb(19, 62, 57)
+                "New" -> Color.rgb(49, 46, 99)
+                else -> Color.rgb(77, 52, 41)
+            })
+            cornerRadius = holder.itemView.context.dp(16).toFloat()
+        }
+        holder.progress.progress = state.percent ?: 0
+        holder.progress.visibility = if (state.percent != null) android.view.View.VISIBLE else android.view.View.GONE
         holder.play.setOnClickListener { onPlay(episode) }
         holder.downloadStatus.text = when (episode.downloadState) {
             DownloadState.QUEUED -> "Queued"
@@ -182,6 +214,7 @@ class EpisodeAdapter(
         root: MaterialCardView,
         val title: TextView,
         val metadata: TextView,
+        val status: TextView,
         val description: TextView,
         val progress: ProgressBar,
         val play: MaterialButton,

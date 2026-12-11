@@ -7,6 +7,7 @@ import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -19,6 +20,8 @@ class PodcastPlaybackService : MediaSessionService() {
     private lateinit var mediaSession: MediaSession
     private val handler = Handler(Looper.getMainLooper())
     private val databaseExecutor = Executors.newSingleThreadExecutor()
+    private var lastMediaId: String? = null
+    private var lastDurationMs = C.TIME_UNSET
 
     private val saveProgress = object : Runnable {
         override fun run() {
@@ -42,6 +45,31 @@ class PodcastPlaybackService : MediaSessionService() {
             .build()
 
         player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (player.currentMediaItem?.mediaId != lastMediaId) {
+                    lastMediaId = player.currentMediaItem?.mediaId
+                    lastDurationMs = C.TIME_UNSET
+                }
+                if (player.duration > 0) lastDurationMs = player.duration
+            }
+
+            @androidx.annotation.OptIn(UnstableApi::class)
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                val oldId = oldPosition.mediaItem?.mediaId
+                if (oldId != null && oldId != newPosition.mediaItem?.mediaId) {
+                    persistProgress(
+                        oldId, oldPosition.positionMs, lastDurationMs,
+                        lastDurationMs > 0 && oldPosition.positionMs >= lastDurationMs
+                    )
+                } else if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    persistProgress()
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
                     handler.removeCallbacks(saveProgress)
@@ -88,11 +116,13 @@ class PodcastPlaybackService : MediaSessionService() {
     private fun persistProgress() {
         val mediaId = player.currentMediaItem?.mediaId.orEmpty()
         if (mediaId.isBlank()) return
-        val position = player.currentPosition
-        val duration = player.duration
+        persistProgress(mediaId, player.currentPosition, player.duration, player.playbackState == Player.STATE_ENDED)
+    }
+
+    private fun persistProgress(mediaId: String, position: Long, duration: Long, completed: Boolean) {
         val database = (application as PodcasterApplication).database
         databaseExecutor.execute {
-            database.updatePlayback(mediaId, position, duration)
+            database.updatePlayback(mediaId, position, duration, completed)
         }
     }
 }
