@@ -2,6 +2,7 @@ package com.richorama.podcaster.playback
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
@@ -11,8 +12,15 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.CommandButton
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.richorama.podcaster.MainActivity
 import com.richorama.podcaster.PodcasterApplication
+import com.richorama.podcaster.R
 import java.util.concurrent.Executors
 
 class PodcastPlaybackService : MediaSessionService() {
@@ -22,6 +30,8 @@ class PodcastPlaybackService : MediaSessionService() {
     private val databaseExecutor = Executors.newSingleThreadExecutor()
     private var lastMediaId: String? = null
     private var lastDurationMs = C.TIME_UNSET
+    private val rewindCommand = SessionCommand("com.richorama.podcaster.REWIND_30", Bundle.EMPTY)
+    private val forwardCommand = SessionCommand("com.richorama.podcaster.FORWARD_30", Bundle.EMPTY)
 
     private val saveProgress = object : Runnable {
         override fun run() {
@@ -30,6 +40,7 @@ class PodcastPlaybackService : MediaSessionService() {
         }
     }
 
+    @androidx.annotation.OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         player = ExoPlayer.Builder(this)
@@ -42,6 +53,8 @@ class PodcastPlaybackService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setSeekBackIncrementMs(30_000)
+            .setSeekForwardIncrementMs(30_000)
             .build()
 
         player.addListener(object : Player.Listener {
@@ -93,6 +106,50 @@ class PodcastPlaybackService : MediaSessionService() {
         )
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
+            .setCallback(object : MediaSession.Callback {
+                override fun onConnect(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): MediaSession.ConnectionResult =
+                    MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                        .setAvailableSessionCommands(
+                            MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                                .add(rewindCommand)
+                                .add(forwardCommand)
+                                .build()
+                        )
+                        .build()
+
+                override fun onCustomCommand(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                    customCommand: SessionCommand,
+                    args: Bundle,
+                ): ListenableFuture<SessionResult> {
+                    val command = when (customCommand) {
+                        rewindCommand -> Player.COMMAND_SEEK_BACK
+                        forwardCommand -> Player.COMMAND_SEEK_FORWARD
+                        else -> return super.onCustomCommand(session, controller, customCommand, args)
+                    }
+                    if (!player.isCommandAvailable(command)) {
+                        return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+                    }
+                    if (command == Player.COMMAND_SEEK_BACK) player.seekBack() else player.seekForward()
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+            })
+            .setMediaButtonPreferences(listOf(
+                CommandButton.Builder(CommandButton.ICON_SKIP_BACK_30)
+                    .setDisplayName(getString(R.string.rewind_30_seconds))
+                    .setSessionCommand(rewindCommand)
+                    .setSlots(CommandButton.SLOT_BACK)
+                    .build(),
+                CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_30)
+                    .setDisplayName(getString(R.string.forward_30_seconds))
+                    .setSessionCommand(forwardCommand)
+                    .setSlots(CommandButton.SLOT_FORWARD)
+                    .build()
+            ))
             .build()
     }
 

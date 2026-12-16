@@ -49,7 +49,7 @@ class EpisodeAdapter(
             radius = context.dp(16).toFloat()
             cardElevation = 0f
             setCardBackgroundColor(Color.rgb(30, 41, 59))
-            strokeWidth = 0
+            strokeWidth = context.dp(2).coerceAtLeast(1)
             layoutParams = ViewGroup.MarginLayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -66,6 +66,13 @@ class EpisodeAdapter(
             textSize = 16f
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
+        }
+        val series = TextView(context).apply {
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, 0, 0, context.dp(6))
         }
         val description = TextView(context).apply {
             setTextColor(Color.rgb(148, 163, 184))
@@ -119,6 +126,7 @@ class EpisodeAdapter(
         controls.addView(play, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, context.dp(48)))
         controls.addView(downloadStatus, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         controls.addView(download, LinearLayout.LayoutParams(context.dp(48), context.dp(48)))
+        content.addView(series)
         content.addView(title)
         content.addView(metadata)
         content.addView(status, LinearLayout.LayoutParams(
@@ -129,11 +137,17 @@ class EpisodeAdapter(
         content.addView(progress)
         content.addView(controls)
         root.addView(content)
-        return Holder(root, title, metadata, status, description, progress, play, downloadStatus, download)
+        return Holder(root, series, title, metadata, status, description, progress, play, downloadStatus, download)
     }
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val episode = items[position]
+        val seriesColor = Color.HSVToColor(floatArrayOf(
+            Math.floorMod(episode.podcastId.hashCode(), 360).toFloat(), 0.45f, 0.95f
+        ))
+        (holder.itemView as MaterialCardView).strokeColor = seriesColor
+        holder.series.text = episode.podcastTitle
+        holder.series.setTextColor(seriesColor)
         holder.title.text = episode.title
         val date = if (episode.publishedAt > 0) {
             DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(episode.publishedAt))
@@ -141,11 +155,11 @@ class EpisodeAdapter(
             ""
         }
         val duration = if (episode.durationSeconds > 0) {
-            " • ${episode.durationSeconds / 60} min"
+            "${episode.durationSeconds / 60} min"
         } else {
             ""
         }
-        holder.metadata.text = "${episode.podcastTitle} • $date$duration"
+        holder.metadata.text = listOf(date, duration).filter { it.isNotBlank() }.joinToString(" • ")
         holder.description.text = Html.fromHtml(episode.description, Html.FROM_HTML_MODE_COMPACT).toString().trim()
         holder.description.visibility = if (holder.description.text.isBlank()) {
             android.view.View.GONE
@@ -212,6 +226,7 @@ class EpisodeAdapter(
 
     class Holder(
         root: MaterialCardView,
+        val series: TextView,
         val title: TextView,
         val metadata: TextView,
         val status: TextView,
